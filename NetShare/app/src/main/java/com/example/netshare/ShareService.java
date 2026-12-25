@@ -20,26 +20,33 @@ public class ShareService extends Service {
     static String ssid, password, error;
     static int clients;
     private int misses;
+    private boolean started;   // the group has worked at least once
     private final Runnable watch = new Runnable() {
-        @SuppressWarnings("MissingPermission")
         public void run() {
-            manager.requestGroupInfo(channel, group -> {
+            // Connection info needs no location access, so it still answers with the app in the background.
+            manager.requestConnectionInfo(channel, info -> {
                 if (!sharing) return;
-                if (group != null) {
+                if (info != null && info.groupFormed) {
                     misses = 0;
-                    clients = group.getClientList().size();
-                } else if (++misses >= 2) {   // the phone dropped the group, make it again
+                    countClients();
+                } else if (++misses >= 3) {   // really gone, make it again
                     misses = 0;
                     clients = 0;
-                    ssid = null;
-                    handler.removeCallbacks(tick);
                     createGroup();
-                    return;
                 }
-                handler.postDelayed(watch, 5000);
+                handler.postDelayed(this, 5000);
             });
         }
     };
+
+    @SuppressWarnings("MissingPermission")
+    private void countClients() {
+        try {
+            manager.requestGroupInfo(channel, group -> {   // null when the phone hides it in the background
+                if (sharing && group != null) clients = group.getClientList().size();
+            });
+        } catch (SecurityException ignored) { }
+    }
 
     private WifiP2pManager manager;
     private WifiP2pManager.Channel channel;
@@ -95,7 +102,9 @@ public class ShareService extends Service {
     private void createGroup() {
         WifiP2pManager.ActionListener result = new WifiP2pManager.ActionListener() {
             public void onSuccess() { handler.postDelayed(() -> showInfo(), 1500); }
-            public void onFailure(int reason) { fail("Wi-Fi Direct (" + reason + ")"); }
+            public void onFailure(int reason) {
+                if (!started) fail("Wi-Fi Direct (" + reason + ")");   // later failures are retried by watch
+            }
         };
         String name = L.prefs(this).getString("name", "AvisNetwork");
         String pass = L.prefs(this).getString("pass", "");
@@ -112,7 +121,11 @@ public class ShareService extends Service {
         if (!sharing) return;
         manager.requestGroupInfo(channel, group -> {
             if (!sharing) return;
-            if (group == null) { fail("Wi-Fi group"); return; }
+            if (group == null) {
+                if (!started) fail("Wi-Fi group");
+                return;
+            }
+            started = true;
             try {
                 if (proxy == null) {
                     ProxyServer p = new ProxyServer(PORT, "192.168.49.");
@@ -155,6 +168,7 @@ public class ShareService extends Service {
     private void shutdown() {
         boolean was = sharing;
         sharing = false;
+        started = false;
         ssid = password = null;
         clients = 0;
         speed = null;
