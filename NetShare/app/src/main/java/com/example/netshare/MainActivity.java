@@ -2,116 +2,212 @@ package com.example.netshare;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.net.VpnService;
-import android.net.wifi.p2p.WifiP2pConfig;
-import android.net.wifi.p2p.WifiP2pManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
-import android.view.WindowManager;
+import android.os.Looper;
+import android.provider.Settings;
+import android.view.Menu;
+import android.view.MenuItem;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 public class MainActivity extends Activity {
-    private static final int PORT = 8282;
-    static volatile boolean sharing;
-    static String pending;   // action asked for by a quick settings tile
-    private final Handler ticker = new Handler(android.os.Looper.getMainLooper());
-    private Speed speed;
-    private final Runnable tick = new Runnable() {
-        public void run() {
-            speed.measure();
-            showSpeed((speed.down + speed.up) / 2);   // every byte passes through twice
-            ticker.postDelayed(this, 1000);
-        }
-    };
-    private WifiP2pManager manager;
-    private WifiP2pManager.Channel channel;
-    private ProxyServer proxy;
+    static String pending;   // action a quick settings button could not do by itself
     private TextView status;
     private EditText nameBox, passBox;
+    private String message = "";
+    private final Handler ticker = new Handler(Looper.getMainLooper());
+    private final Runnable refresh = new Runnable() {
+        public void run() { showStatus(); ticker.postDelayed(this, 1000); }
+    };
+
+    static boolean validName(String s) { return s.matches("[A-Za-z0-9]{2}[ -~]{0,23}"); }
+    static boolean validPass(String s) { return s.matches("[ -~]{8,63}"); }
+
+    static String sharePermission() {
+        return Build.VERSION.SDK_INT >= 33
+                ? Manifest.permission.NEARBY_WIFI_DEVICES : Manifest.permission.ACCESS_FINE_LOCATION;
+    }
+
+    private String t(String en, String bn, String hi) { return L.t(this, en, bn, hi); }
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        manager = (WifiP2pManager) getSystemService(WIFI_P2P_SERVICE);
-        if (manager != null) channel = manager.initialize(this, getMainLooper(), null);
-
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(48, 96, 48, 48);
-        Button start = new Button(this);
-        start.setText("Start Sharing (net dibo)");
-        start.setOnClickListener(v -> begin());
-        Button stop = new Button(this);
-        stop.setText("Stop");
-        stop.setOnClickListener(v -> end());
-        Button connect = new Button(this);
-        connect.setText("Connect (net nebo)");
-        connect.setOnClickListener(v -> connectVpn());
-        Button disconnect = new Button(this);
-        disconnect.setText("Disconnect");
-        disconnect.setOnClickListener(v -> {
-            startService(new Intent(this, NetVpnService.class).setAction("stop"));
-            status.setText("Disconnected");
-        });
+        root.setPadding(48, 48, 48, 48);
+        label(root, t("Wi-Fi name, after DIRECT- (Android 10+)",
+                "Wi-Fi নাম, DIRECT- এর পরের অংশ (Android 10+)",
+                "Wi-Fi नाम, DIRECT- के बाद (Android 10+)"));
+        nameBox = field(root, L.prefs(this).getString("name", "AvisNetwork"));
+        label(root, t("Password (8 to 63, or leave empty for automatic)",
+                "Password (৮ থেকে ৬৩ অক্ষর, ফাঁকা রাখলে নিজে থেকে হবে)",
+                "Password (8 से 63, खाली छोड़ें तो अपने आप)"));
+        passBox = field(root, L.prefs(this).getString("pass", ""));
+        button(root, t("Start Sharing", "Net শেয়ার শুরু করুন", "Net शेयर शुरू करें"), this::startShare);
+        button(root, t("Stop Sharing", "শেয়ার বন্ধ করুন", "शेयर बंद करें"), this::stopShare);
+        button(root, t("Connect VPN", "VPN Connect করুন", "VPN Connect करें"), this::connectVpn);
+        button(root, t("Disconnect VPN", "VPN Disconnect করুন", "VPN Disconnect करें"), () ->
+                startService(new Intent(this, NetVpnService.class).setAction("stop")));
         status = new TextView(this);
         status.setTextSize(18);
         status.setTextIsSelectable(true);
-        android.content.SharedPreferences saved = getPreferences(MODE_PRIVATE);
-        TextView prefix = new TextView(this);
-        prefix.setText("Wi-Fi name: DIRECT- er por ja likhben (Android 10+)");
-        nameBox = new EditText(this);
-        nameBox.setSingleLine(true);
-        nameBox.setHint("AvisNetwork");
-        nameBox.setText(saved.getString("name", "AvisNetwork"));
-        TextView passLabel = new TextView(this);
-        passLabel.setText("Password (8 theke 63 ta English okkhor/songkha)");
-        passBox = new EditText(this);
-        passBox.setSingleLine(true);
-        passBox.setText(saved.getString("pass", ""));
-        root.addView(prefix);
-        root.addView(nameBox);
-        root.addView(passLabel);
-        root.addView(passBox);
-        root.addView(start);
-        root.addView(stop);
-        root.addView(connect);
-        root.addView(disconnect);
-        Button help = new Button(this);
-        help.setText("Help / Support");
-        help.setOnClickListener(v -> new android.app.AlertDialog.Builder(this)
-                .setTitle("Help / Support")
-                .setMessage("Net dibe je phone:\n1. Wi-Fi ar Location ON korun\n2. Start Sharing chapun\n3. App samne khola rakhun\n\n"
-                        + "Net nibe je phone (app diye):\n1. Dekhano Wi-Fi te connect korun, Proxy None rakhun\n2. App-e Connect chapun, VPN permission din\n\n"
-                        + "App chara:\n1. Wi-Fi te connect korun\n2. Wi-Fi setting > Advanced > Proxy > Manual\n3. Host: 192.168.49.1, Port: 8282\nShudhu browser ar kichu app e net cholbe. Onno Wi-Fi te jete Proxy abar None korun.\n\n"
-                        + "Kaj na korle: dui phone-ei Stop/Disconnect chepe, Wi-Fi off-on kore abar chesta korun.")
-                .setPositiveButton("OK", null)
-                .show());
-        root.addView(help);
         root.addView(status);
-        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        button(root, t("Help / Support", "সাহায্য / Support", "मदद / Support"), this::help);
+        button(root, t("Visit Website", "Website দেখুন", "Website देखें"), () -> visit(Links.WEBSITE));
+        button(root, t("Subscribe on YouTube", "YouTube-এ Subscribe করুন", "YouTube पर Subscribe करें"), this::subscribe);
+        ScrollView scroll = new ScrollView(this);
         scroll.addView(root);
         setContentView(scroll);
-        if (Build.VERSION.SDK_INT >= 33 && pending == null
+        if (state == null && Build.VERSION.SDK_INT >= 33 && pending == null
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 3);
         }
     }
 
+    private void label(LinearLayout root, String text) {
+        TextView v = new TextView(this);
+        v.setText(text);
+        root.addView(v);
+    }
+
+    private EditText field(LinearLayout root, String text) {
+        EditText e = new EditText(this);
+        e.setSingleLine(true);
+        e.setText(text);
+        root.addView(e);
+        return e;
+    }
+
+    private void button(LinearLayout root, String text, Runnable action) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setOnClickListener(v -> action.run());
+        root.addView(b);
+    }
+
     @Override
-    protected void onResume() {
-        super.onResume();
-        String action = pending;
-        pending = null;
-        if ("share".equals(action)) begin();
-        else if ("unshare".equals(action)) end();
-        else if ("vpn".equals(action)) connectVpn();
+    public boolean onCreateOptionsMenu(Menu menu) {
+        menu.add(0, 1, 0, t("Language", "ভাষা", "भाषा"));
+        menu.add(0, 2, 0, t("Speed on screen", "Screen-এ speed দেখান", "Screen पर speed दिखाएँ"))
+                .setCheckable(true).setChecked(L.prefs(this).getBoolean("overlay", false));
+        menu.add(0, 3, 0, t("Help / Support", "সাহায্য / Support", "मदद / Support"));
+        menu.add(0, 4, 0, t("Visit Website", "Website দেখুন", "Website देखें"));
+        menu.add(0, 5, 0, "YouTube Subscribe");
+        return true;
+    }
+
+    @Override
+    public boolean onOptionsItemSelected(MenuItem item) {
+        switch (item.getItemId()) {
+            case 1:
+                new AlertDialog.Builder(this).setTitle(t("Language", "ভাষা", "भाषा"))
+                        .setItems(new String[]{"English", "বাংলা", "हिन्दी"}, (d, which) -> {
+                            save();
+                            L.prefs(this).edit().putInt("lang", which).apply();
+                            recreate();
+                        }).show();
+                return true;
+            case 2: toggleOverlay(item); return true;
+            case 3: help(); return true;
+            case 4: visit(Links.WEBSITE); return true;
+            case 5: subscribe(); return true;
+            default: return super.onOptionsItemSelected(item);
+        }
+    }
+
+    private void toggleOverlay(MenuItem item) {
+        boolean on = !item.isChecked();
+        item.setChecked(on);
+        L.prefs(this).edit().putBoolean("overlay", on).apply();
+        if (!on) Overlay.hide(this);
+        else if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, t("Allow \"Display over other apps\"",
+                    "\"Display over other apps\" Allow করুন", "\"Display over other apps\" Allow करें"),
+                    Toast.LENGTH_LONG).show();
+            startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + getPackageName())));
+        }
+    }
+
+    private void visit(String url) {
+        if (url.isEmpty()) {
+            Toast.makeText(this, t("Link coming soon", "Link শীঘ্রই আসছে", "Link जल्द आएगा"), Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); }
+        catch (Exception e) { Toast.makeText(this, url, Toast.LENGTH_LONG).show(); }
+    }
+
+    private void subscribe() {
+        String url = Links.YOUTUBE;
+        visit(url.isEmpty() ? url : url + (url.contains("?") ? "&" : "?") + "sub_confirmation=1");
+    }
+
+    private void help() {
+        new AlertDialog.Builder(this)
+                .setTitle(t("Help / Support", "সাহায্য / Support", "मदद / Support"))
+                .setMessage(t(
+                        "Phone sharing net:\n1. Turn on Wi-Fi and Location\n2. Tap Start Sharing\n\n"
+                        + "Phone receiving net (with app):\n1. Join the shown Wi-Fi, proxy None\n2. Tap Connect VPN\n\n"
+                        + "Without app:\nWi-Fi setting > Advanced > Proxy > Manual\nHost: 192.168.49.1  Port: 8282",
+                        "Net দিবে যে ফোন:\n১. Wi-Fi ও Location ON করুন\n২. শেয়ার শুরু করুন\n\n"
+                        + "Net নিবে যে ফোন (app দিয়ে):\n১. দেখানো Wi-Fi তে connect করুন, Proxy None\n২. VPN Connect চাপুন\n\n"
+                        + "App ছাড়া:\nWi-Fi setting > Advanced > Proxy > Manual\nHost: 192.168.49.1  Port: 8282",
+                        "Net देने वाला फ़ोन:\n1. Wi-Fi और Location ON करें\n2. शेयर शुरू करें\n\n"
+                        + "Net लेने वाला फ़ोन (app से):\n1. दिखाए गए Wi-Fi से जुड़ें, Proxy None\n2. VPN Connect दबाएँ\n\n"
+                        + "बिना app:\nWi-Fi setting > Advanced > Proxy > Manual\nHost: 192.168.49.1  Port: 8282"))
+                .setPositiveButton("OK", null)
+                .show();
+    }
+
+    private void save() {
+        L.prefs(this).edit().putString("name", nameBox.getText().toString().trim())
+                .putString("pass", passBox.getText().toString()).apply();
+    }
+
+    private void startShare() {
+        String name = nameBox.getText().toString().trim();
+        String pass = passBox.getText().toString();
+        if (!pass.isEmpty() && (!validPass(pass) || !validName(name))) {
+            message = t("Name must start with 2 English letters or digits; password 8 to 63",
+                    "নামের প্রথম ২টা ইংরেজি অক্ষর/সংখ্যা হতে হবে; password ৮ থেকে ৬৩",
+                    "नाम के पहले 2 अंग्रेज़ी अक्षर/अंक; password 8 से 63");
+            showStatus();
+            return;
+        }
+        save();
+        message = "";
+        if (checkSelfPermission(sharePermission()) != PackageManager.PERMISSION_GRANTED) {
+            String[] ask = Build.VERSION.SDK_INT >= 33 ? new String[]{sharePermission()}
+                    : new String[]{sharePermission(), Manifest.permission.ACCESS_COARSE_LOCATION};
+            requestPermissions(ask, 1);
+            return;
+        }
+        Intent i = new Intent(this, ShareService.class);
+        if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
+    }
+
+    private void stopShare() {
+        if (ShareService.sharing) startService(new Intent(this, ShareService.class).setAction("stop"));
+        ShareService.error = null;
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        if (request == 1 && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) startShare();
     }
 
     private void connectVpn() {
@@ -119,24 +215,9 @@ public class MainActivity extends Activity {
         if (ask != null) startActivityForResult(ask, 2); else startVpn();
     }
 
-    private void showSpeed(long bytes) {
-        android.app.NotificationManager nm = getSystemService(android.app.NotificationManager.class);
-        android.app.Notification.Builder n;
-        if (Build.VERSION.SDK_INT >= 26) {
-            nm.createNotificationChannel(new android.app.NotificationChannel(
-                    "share", "Sharing", android.app.NotificationManager.IMPORTANCE_LOW));
-            n = new android.app.Notification.Builder(this, "share").setTimeoutAfter(5000);
-        } else {
-            n = new android.app.Notification.Builder(this);
-        }
-        nm.notify(2, n.setContentTitle("Avi's network sharing")
-                .setContentText("Speed " + Speed.text(bytes))
-                .setSmallIcon(R.drawable.ic_tile).setOnlyAlertOnce(true).setOngoing(true).build());
-    }
-
     private void startVpn() {
-        startService(new Intent(this, NetVpnService.class));
-        status.setText("VPN cholche. Age theke sharing phone-er Wi-Fi te connected thakte hobe.");
+        Intent i = new Intent(this, NetVpnService.class);
+        if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
     }
 
     @Override
@@ -144,83 +225,36 @@ public class MainActivity extends Activity {
         if (request == 2 && result == RESULT_OK) startVpn();
     }
 
-    private void begin() {
-        if (channel == null) { status.setText("Ei phone-e Wi-Fi Direct nai"); return; }
-        String permission = Build.VERSION.SDK_INT >= 33
-                ? Manifest.permission.NEARBY_WIFI_DEVICES : Manifest.permission.ACCESS_FINE_LOCATION;
-        if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
-            String[] ask = Build.VERSION.SDK_INT >= 33 ? new String[]{permission}
-                    : new String[]{permission, Manifest.permission.ACCESS_COARSE_LOCATION};
-            requestPermissions(ask, 1);
-            status.setText("Permission din, tarpor abar Start chapun");
-            return;
+    private void showStatus() {
+        StringBuilder s = new StringBuilder();
+        if (ShareService.ssid != null) {
+            s.append("Wi-Fi: ").append(ShareService.ssid)
+                    .append("\nPassword: ").append(ShareService.password)
+                    .append("\nProxy host: 192.168.49.1\nProxy port: 8282\n");
+        } else if (ShareService.sharing) {
+            s.append(t("Starting...", "চালু হচ্ছে...", "शुरू हो रहा है...")).append('\n');
+        } else if (ShareService.error != null) {
+            s.append(t("Failed, check Wi-Fi: ", "হয়নি, Wi-Fi দেখুন: ", "नहीं हुआ, Wi-Fi देखें: "))
+                    .append(ShareService.error).append('\n');
         }
-        WifiP2pManager.ActionListener result = new WifiP2pManager.ActionListener() {
-            public void onSuccess() { new Handler(getMainLooper()).postDelayed(() -> showInfo(), 1500); }
-            public void onFailure(int reason) {
-                status.setText("Failed (" + reason + "). Wi-Fi ON ache kina dekhun, Stop chepe abar Start din");
-            }
-        };
-        if (Build.VERSION.SDK_INT < 29) {
-            status.setText("Starting... (ei phone-e nijer name deya jay na)");
-            manager.createGroup(channel, result);
-            return;
-        }
-        String name = nameBox.getText().toString().trim();
-        String pass = passBox.getText().toString();
-        if (!name.matches("[A-Za-z0-9]{2}[ -~]{0,23}")) {
-            status.setText("Name-er prothom 2 ta English okkhor/songkha, mot 25 tar beshi na");
-            return;
-        }
-        if (!pass.matches("[ -~]{8,63}")) {
-            status.setText("Password 8 theke 63 ta English okkhor/songkha din");
-            return;
-        }
-        getPreferences(MODE_PRIVATE).edit().putString("name", name).putString("pass", pass).apply();
-        status.setText("Starting...");
-        WifiP2pConfig config = new WifiP2pConfig.Builder()
-                .setNetworkName("DIRECT-" + name)
-                .setPassphrase(pass)
-                .build();
-        manager.createGroup(channel, config, result);
-    }
-
-    @SuppressWarnings("MissingPermission")
-    private void showInfo() {
-        manager.requestGroupInfo(channel, group -> {
-            if (group == null) { status.setText("Group paoa jay nai, abar try korun"); return; }
-            try {
-                if (proxy == null) {
-                    ProxyServer p = new ProxyServer(PORT, "192.168.49.");
-                    p.start();
-                    proxy = p;
-                    sharing = true;
-                    speed = new Speed();
-                    ticker.post(tick);
-                }
-            } catch (Exception e) { status.setText("Proxy error: " + e.getMessage()); return; }
-            status.setText("Wi-Fi: " + group.getNetworkName()
-                    + "\nPassword: " + group.getPassphrase()
-                    + "\n\nOnno phone ei Wi-Fi te connect korun, tarpor:"
-                    + "\n\nA) App thakle: Proxy None rekhe app-e Connect chapun"
-                    + "\n\nB) App na thakle: Wi-Fi setting > Advanced > Proxy > Manual"
-                    + "\nProxy host: 192.168.49.1"
-                    + "\nProxy port: " + PORT);
-        });
-    }
-
-    private void end() {
-        sharing = false;
-        ticker.removeCallbacks(tick);
-        getSystemService(android.app.NotificationManager.class).cancel(2);
-        if (proxy != null) { proxy.stop(); proxy = null; }
-        if (channel != null) manager.removeGroup(channel, null);
-        status.setText("Stopped");
+        if (NetVpnService.running) s.append(t("VPN connected", "VPN connected আছে", "VPN जुड़ा है")).append('\n');
+        s.append(message);
+        if (!s.toString().contentEquals(status.getText())) status.setText(s.toString());
     }
 
     @Override
-    protected void onDestroy() {
-        end();
-        super.onDestroy();
+    protected void onResume() {
+        super.onResume();
+        ticker.post(refresh);
+        String action = pending;
+        pending = null;
+        if ("share".equals(action)) startShare();
+        else if ("vpn".equals(action)) connectVpn();
+    }
+
+    @Override
+    protected void onPause() {
+        ticker.removeCallbacks(refresh);
+        super.onPause();
     }
 }

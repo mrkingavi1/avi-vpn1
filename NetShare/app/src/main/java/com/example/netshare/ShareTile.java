@@ -8,7 +8,7 @@ import android.service.quicksettings.TileService;
 
 public class ShareTile extends TileService {
     @Override
-    public void onStartListening() { show(MainActivity.sharing); }
+    public void onStartListening() { show(ShareService.sharing); }
 
     @Override
     public void onClick() {
@@ -16,7 +16,25 @@ public class ShareTile extends TileService {
     }
 
     private void toggle() {
-        open(MainActivity.sharing ? "unshare" : "share");
+        if (ShareService.sharing) {
+            startService(new Intent(this, ShareService.class).setAction("stop"));
+            show(false);
+        } else if (checkSelfPermission(MainActivity.sharePermission())
+                == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            start(ShareService.class, "share");
+        } else {
+            open("share");
+        }
+    }
+
+    private void start(Class<?> service, String action) {
+        Intent i = new Intent(this, service);
+        try {
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
+            show(true);
+        } catch (Exception e) {
+            open(action);   // the phone refused a background start
+        }
     }
 
     @SuppressWarnings("deprecation")

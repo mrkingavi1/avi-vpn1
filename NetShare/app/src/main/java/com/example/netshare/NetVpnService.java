@@ -27,6 +27,7 @@ public class NetVpnService extends VpnService {
             speed.measure();
             getSystemService(NotificationManager.class).notify(1,
                     note("Download " + Speed.text(speed.down) + "   Upload " + Speed.text(speed.up)));
+            Overlay.update(NetVpnService.this, "\u2193 " + Speed.text(speed.down) + "  \u2191 " + Speed.text(speed.up));
             ticker.postDelayed(this, 1000);
         }
     };
@@ -36,6 +37,7 @@ public class NetVpnService extends VpnService {
         if (intent == null || "stop".equals(intent.getAction())) { shutdown(); stopSelf(); return START_NOT_STICKY; }
         if (tun != null) return START_NOT_STICKY;
         try {
+            showNotification();   // must come first after startForegroundService
             Network wifi = wifiNetwork();
             if (wifi == null) throw new IOException("Wi-Fi connected na");
             Builder builder = new Builder().setSession("Avi's network").setMtu(1500)
@@ -45,7 +47,6 @@ public class NetVpnService extends VpnService {
             tun = builder.establish();
             if (tun == null) throw new IOException("VPN permission nai");
             setUnderlyingNetworks(new Network[]{wifi});
-            showNotification();
             running = true;
             speed = new Speed();
             ticker.postDelayed(tick, 1000);
@@ -109,6 +110,7 @@ public class NetVpnService extends VpnService {
     private void shutdown() {
         running = false;
         ticker.removeCallbacks(tick);
+        if (!ShareService.sharing) Overlay.hide(this);
         if (tunnel != null) { tunnel.stop(); tunnel = null; }
         try { if (tun != null) tun.close(); } catch (IOException ignored) { }
         tun = null;

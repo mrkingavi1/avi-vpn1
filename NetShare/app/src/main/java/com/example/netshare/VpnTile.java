@@ -19,8 +19,20 @@ public class VpnTile extends TileService {
         if (NetVpnService.running) {
             startService(new Intent(this, NetVpnService.class).setAction("stop"));
             show(false);
+        } else if (android.net.VpnService.prepare(this) == null) {
+            start(NetVpnService.class, "vpn");
         } else {
             open("vpn");
+        }
+    }
+
+    private void start(Class<?> service, String action) {
+        Intent i = new Intent(this, service);
+        try {
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
+            show(true);
+        } catch (Exception e) {
+            open(action);   // the phone refused a background start
         }
     }
 
