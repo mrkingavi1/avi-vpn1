@@ -18,6 +18,17 @@ import android.widget.TextView;
 
 public class MainActivity extends Activity {
     private static final int PORT = 8282;
+    static volatile boolean sharing;
+    static String pending;   // action asked for by a quick settings tile
+    private final Handler ticker = new Handler(android.os.Looper.getMainLooper());
+    private Speed speed;
+    private final Runnable tick = new Runnable() {
+        public void run() {
+            speed.measure();
+            showSpeed((speed.down + speed.up) / 2);   // every byte passes through twice
+            ticker.postDelayed(this, 1000);
+        }
+    };
     private WifiP2pManager manager;
     private WifiP2pManager.Channel channel;
     private ProxyServer proxy;
@@ -42,10 +53,7 @@ public class MainActivity extends Activity {
         stop.setOnClickListener(v -> end());
         Button connect = new Button(this);
         connect.setText("Connect (net nebo)");
-        connect.setOnClickListener(v -> {
-            Intent ask = VpnService.prepare(this);
-            if (ask != null) startActivityForResult(ask, 2); else startVpn();
-        });
+        connect.setOnClickListener(v -> connectVpn());
         Button disconnect = new Button(this);
         disconnect.setText("Disconnect");
         disconnect.setOnClickListener(v -> {
@@ -90,6 +98,40 @@ public class MainActivity extends Activity {
         android.widget.ScrollView scroll = new android.widget.ScrollView(this);
         scroll.addView(root);
         setContentView(scroll);
+        if (Build.VERSION.SDK_INT >= 33 && pending == null
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 3);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        String action = pending;
+        pending = null;
+        if ("share".equals(action)) begin();
+        else if ("unshare".equals(action)) end();
+        else if ("vpn".equals(action)) connectVpn();
+    }
+
+    private void connectVpn() {
+        Intent ask = VpnService.prepare(this);
+        if (ask != null) startActivityForResult(ask, 2); else startVpn();
+    }
+
+    private void showSpeed(long bytes) {
+        android.app.NotificationManager nm = getSystemService(android.app.NotificationManager.class);
+        android.app.Notification.Builder n;
+        if (Build.VERSION.SDK_INT >= 26) {
+            nm.createNotificationChannel(new android.app.NotificationChannel(
+                    "share", "Sharing", android.app.NotificationManager.IMPORTANCE_LOW));
+            n = new android.app.Notification.Builder(this, "share").setTimeoutAfter(5000);
+        } else {
+            n = new android.app.Notification.Builder(this);
+        }
+        nm.notify(2, n.setContentTitle("Avi's network sharing")
+                .setContentText("Speed " + Speed.text(bytes))
+                .setSmallIcon(R.drawable.ic_tile).setOnlyAlertOnce(true).setOngoing(true).build());
     }
 
     private void startVpn() {
@@ -152,6 +194,9 @@ public class MainActivity extends Activity {
                     ProxyServer p = new ProxyServer(PORT, "192.168.49.");
                     p.start();
                     proxy = p;
+                    sharing = true;
+                    speed = new Speed();
+                    ticker.post(tick);
                 }
             } catch (Exception e) { status.setText("Proxy error: " + e.getMessage()); return; }
             status.setText("Wi-Fi: " + group.getNetworkName()
@@ -165,6 +210,9 @@ public class MainActivity extends Activity {
     }
 
     private void end() {
+        sharing = false;
+        ticker.removeCallbacks(tick);
+        getSystemService(android.app.NotificationManager.class).cancel(2);
         if (proxy != null) { proxy.stop(); proxy = null; }
         if (channel != null) manager.removeGroup(channel, null);
         status.setText("Stopped");

@@ -19,6 +19,17 @@ import java.net.Socket;
 public class NetVpnService extends VpnService {
     private ParcelFileDescriptor tun;
     private Tunnel tunnel;
+    static volatile boolean running;
+    private final android.os.Handler ticker = new android.os.Handler(android.os.Looper.getMainLooper());
+    private Speed speed;
+    private final Runnable tick = new Runnable() {
+        public void run() {
+            speed.measure();
+            getSystemService(NotificationManager.class).notify(1,
+                    note("Download " + Speed.text(speed.down) + "   Upload " + Speed.text(speed.up)));
+            ticker.postDelayed(this, 1000);
+        }
+    };
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
@@ -35,6 +46,9 @@ public class NetVpnService extends VpnService {
             if (tun == null) throw new IOException("VPN permission nai");
             setUnderlyingNetworks(new Network[]{wifi});
             showNotification();
+            running = true;
+            speed = new Speed();
+            ticker.postDelayed(tick, 1000);
 
             FileInputStream in = new FileInputStream(tun.getFileDescriptor());
             FileOutputStream out = new FileOutputStream(tun.getFileDescriptor());
@@ -76,6 +90,10 @@ public class NetVpnService extends VpnService {
     }
 
     private void showNotification() {
+        startForeground(1, note("Speed mapa hocche..."));
+    }
+
+    private Notification note(String text) {
         Notification.Builder n;
         if (Build.VERSION.SDK_INT >= 26) {
             getSystemService(NotificationManager.class).createNotificationChannel(
@@ -84,11 +102,13 @@ public class NetVpnService extends VpnService {
         } else {
             n = new Notification.Builder(this);
         }
-        startForeground(1, n.setContentTitle("Avi's network connected")
-                .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth).build());
+        return n.setContentTitle("Avi's network connected").setContentText(text).setOnlyAlertOnce(true)
+                .setSmallIcon(R.drawable.ic_tile).build();
     }
 
     private void shutdown() {
+        running = false;
+        ticker.removeCallbacks(tick);
         if (tunnel != null) { tunnel.stop(); tunnel = null; }
         try { if (tun != null) tun.close(); } catch (IOException ignored) { }
         tun = null;
