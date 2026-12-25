@@ -43,7 +43,10 @@ public class ShareService extends Service {
     private void countClients() {
         try {
             manager.requestGroupInfo(channel, group -> {   // null when the phone hides it in the background
-                if (sharing && group != null) clients = group.getClientList().size();
+                if (!sharing || group == null) return;
+                clients = group.getClientList().size();
+                ssid = group.getNetworkName();
+                password = group.getPassphrase();
             });
         } catch (SecurityException ignored) { }
     }
@@ -119,13 +122,12 @@ public class ShareService extends Service {
     @SuppressWarnings("MissingPermission")
     private void showInfo() {
         if (!sharing) return;
-        manager.requestGroupInfo(channel, group -> {
+        manager.requestConnectionInfo(channel, info -> {
             if (!sharing) return;
-            if (group == null) {
+            if (info == null || !info.groupFormed) {
                 if (!started) fail("Wi-Fi group");
                 return;
             }
-            started = true;
             try {
                 if (proxy == null) {
                     ProxyServer p = new ProxyServer(PORT, "192.168.49.");
@@ -133,13 +135,19 @@ public class ShareService extends Service {
                     proxy = p;
                 }
             } catch (Exception e) { fail("Proxy: " + e.getMessage()); return; }
-            ssid = group.getNetworkName();
-            password = group.getPassphrase();
+            started = true;
             speed = new Speed();
             handler.removeCallbacks(tick);
             handler.post(tick);
             handler.removeCallbacks(watch);
             handler.postDelayed(watch, 5000);
+            // Shown until the phone tells us the real values (it may hide them in the background).
+            String name = L.prefs(this).getString("name", "AvisNetwork");
+            String pass = L.prefs(this).getString("pass", "");
+            boolean own = Build.VERSION.SDK_INT >= 29 && MainActivity.validName(name) && MainActivity.validPass(pass);
+            ssid = own ? "DIRECT-" + name : "DIRECT-... (Wi-Fi list)";
+            password = own ? pass : "(open the app and tap Stop, then Start)";
+            countClients();
         });
     }
 
