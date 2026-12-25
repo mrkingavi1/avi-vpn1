@@ -2,11 +2,22 @@ plugins { id 'com.android.application' }
 android {
     namespace 'com.example.netshare'
     compileSdk 34
+    signingConfigs {
+        debug {
+            def key = file('avi.keystore')   // written by the build from the SIGNING_KEY secret
+            if (key.exists()) {
+                storeFile key
+                storePassword 'android'
+                keyAlias 'avi'
+                keyPassword 'android'
+            }
+        }
+    }
     defaultConfig {
         applicationId 'com.example.netshare'
         minSdk 24
         targetSdk 34
-        versionCode 11
-        versionName '3.3'
+        versionCode 100 + (System.getenv('BUILD_NUMBER') ?: '0').toInteger()
+        versionName '3.4'
     }
 }

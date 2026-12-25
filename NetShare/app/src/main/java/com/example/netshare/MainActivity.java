@@ -79,6 +79,7 @@ public class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(root);
         setContentView(scroll);
+        if (state == null) Updater.check(this, false);
         if (state == null && Build.VERSION.SDK_INT >= 33 && pending == null
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 3);
@@ -160,6 +161,7 @@ public class MainActivity extends Activity {
         menu.add(0, 3, 0, t("Help / Support", "সাহায্য / Support", "मदद / Support"));
         menu.add(0, 4, 0, t("Visit Website", "Website দেখুন", "Website देखें"));
         menu.add(0, 5, 0, "YouTube Subscribe");
+        menu.add(0, 6, 0, t("Check update", "Update দেখুন", "Update देखें"));
         return true;
     }
 
@@ -178,6 +180,7 @@ public class MainActivity extends Activity {
             case 3: help(); return true;
             case 4: visit(Links.WEBSITE); return true;
             case 5: subscribe(); return true;
+            case 6: Updater.check(this, true); return true;
             default: return super.onOptionsItemSelected(item);
         }
     }

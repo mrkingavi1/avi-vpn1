@@ -1,10 +1,18 @@
 name: Build APK
 on: [push, workflow_dispatch]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+      BUILD_NUMBER: ${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
+      - name: Signing key
+        if: env.SIGNING_KEY != ''
+        run: printf '%s' "$SIGNING_KEY" | tr -d ' \r\n' | base64 -d > NetShare/app/avi.keystore
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -18,3 +26,10 @@ jobs:
         with:
           name: apk
           path: NetShare/app/build/outputs/apk/debug/app-debug.apk
+      - name: Publish update
+        if: env.SIGNING_KEY != '' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp NetShare/app/build/outputs/apk/debug/app-debug.apk avi-network.apk
+          gh release create "v$((100 + BUILD_NUMBER))" avi-network.apk --title "Version $((100 + BUILD_NUMBER))" --notes "Avi's network" --target "$GITHUB_SHA"
