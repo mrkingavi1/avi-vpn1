@@ -12,18 +12,39 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
-import android.os.PowerManager;
 
 /** Wi-Fi Direct group and proxy, kept alive without the app on screen. */
 public class ShareService extends Service {
     private static final int PORT = 8282;
     static volatile boolean sharing;
     static String ssid, password, error;
+    static int clients;
+    private int misses;
+    private final Runnable watch = new Runnable() {
+        @SuppressWarnings("MissingPermission")
+        public void run() {
+            manager.requestGroupInfo(channel, group -> {
+                if (!sharing) return;
+                if (group != null) {
+                    misses = 0;
+                    clients = group.getClientList().size();
+                } else if (++misses >= 2) {   // the phone dropped the group, make it again
+                    misses = 0;
+                    clients = 0;
+                    ssid = null;
+                    handler.removeCallbacks(tick);
+                    createGroup();
+                    return;
+                }
+                handler.postDelayed(watch, 5000);
+            });
+        }
+    };
 
     private WifiP2pManager manager;
     private WifiP2pManager.Channel channel;
     private ProxyServer proxy;
-    private PowerManager.WakeLock wake;
+    private Hold hold;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Speed speed;
     private final Runnable tick = new Runnable() {
@@ -41,8 +62,12 @@ public class ShareService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent == null || "stop".equals(intent.getAction())) { stopSelf(); shutdown(); return START_NOT_STICKY; }
-        if (sharing) return START_NOT_STICKY;
+        if (intent != null && "stop".equals(intent.getAction())) {
+            L.prefs(this).edit().putBoolean("shareWanted", false).apply();
+            stopSelf(); shutdown(); return START_NOT_STICKY;
+        }
+        if (intent == null && !L.prefs(this).getBoolean("shareWanted", false)) { stopSelf(); return START_NOT_STICKY; }
+        if (sharing) return START_STICKY;
         try {
             if (Build.VERSION.SDK_INT >= 29) {
                 startForeground(2, note("..."), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
@@ -51,16 +76,19 @@ public class ShareService extends Service {
             }
             sharing = true;
             ssid = password = error = null;
-            wake = ((PowerManager) getSystemService(POWER_SERVICE))
-                    .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "avi:share");
-            wake.acquire();
+            hold = new Hold(this);
+            L.prefs(this).edit().putBoolean("shareWanted", true).apply();
             manager = (WifiP2pManager) getSystemService(WIFI_P2P_SERVICE);
             channel = manager.initialize(this, getMainLooper(), null);
-            createGroup();
+            // clear a group left over from before, then make ours
+            manager.removeGroup(channel, new WifiP2pManager.ActionListener() {
+                public void onSuccess() { if (sharing) createGroup(); }
+                public void onFailure(int reason) { if (sharing) createGroup(); }
+            });
         } catch (Exception e) {
             fail(String.valueOf(e.getMessage()));
         }
-        return START_NOT_STICKY;
+        return START_STICKY;
     }
 
     @SuppressWarnings("MissingPermission")
@@ -95,7 +123,10 @@ public class ShareService extends Service {
             ssid = group.getNetworkName();
             password = group.getPassphrase();
             speed = new Speed();
+            handler.removeCallbacks(tick);
             handler.post(tick);
+            handler.removeCallbacks(watch);
+            handler.postDelayed(watch, 5000);
         });
     }
 
@@ -115,18 +146,22 @@ public class ShareService extends Service {
         } else {
             n = new Notification.Builder(this);
         }
-        return n.setContentTitle("Avi's network sharing").setContentText(text)
-                .setSmallIcon(R.drawable.ic_tile_share).setOnlyAlertOnce(true).build();
+        n.setContentTitle("Avi's network sharing").setContentText(text).setOnlyAlertOnce(true);
+        if (speed == null) n.setSmallIcon(R.drawable.ic_tile_share);
+        else n.setSmallIcon(Speed.icon((speed.down + speed.up) / 2));
+        return n.build();
     }
 
     private void shutdown() {
         boolean was = sharing;
         sharing = false;
         ssid = password = null;
+        clients = 0;
+        speed = null;
         handler.removeCallbacksAndMessages(null);
         if (proxy != null) { proxy.stop(); proxy = null; }
         if (was && channel != null) manager.removeGroup(channel, null);
-        if (wake != null && wake.isHeld()) wake.release();
+        if (hold != null) { hold.release(); hold = null; }
         if (!NetVpnService.running) Overlay.hide(this);
         stopForeground(true);
     }

@@ -19,12 +19,15 @@ import java.net.Socket;
 public class NetVpnService extends VpnService {
     private ParcelFileDescriptor tun;
     private Tunnel tunnel;
-    static volatile boolean running;
+    static volatile boolean running, linked;   // linked: the sharing phone answers
+    private Hold hold;
+    private int seconds;
     private final android.os.Handler ticker = new android.os.Handler(android.os.Looper.getMainLooper());
     private Speed speed;
     private final Runnable tick = new Runnable() {
         public void run() {
             speed.measure();
+            if (seconds++ % 5 == 0) new Thread(NetVpnService.this::probe).start();
             getSystemService(NotificationManager.class).notify(1,
                     note("Download " + Speed.text(speed.down) + "   Upload " + Speed.text(speed.up)));
             Overlay.update(NetVpnService.this, "\u2193 " + Speed.text(speed.down) + "  \u2191 " + Speed.text(speed.up));
@@ -34,8 +37,13 @@ public class NetVpnService extends VpnService {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent == null || "stop".equals(intent.getAction())) { shutdown(); stopSelf(); return START_NOT_STICKY; }
-        if (tun != null) return START_NOT_STICKY;
+        if (intent != null && "stop".equals(intent.getAction())) {
+            L.prefs(this).edit().putBoolean("vpnWanted", false).apply();
+            shutdown(); stopSelf(); return START_NOT_STICKY;
+        }
+        // a null intent means the phone killed the app and is bringing it back
+        if (intent == null && !L.prefs(this).getBoolean("vpnWanted", false)) { stopSelf(); return START_NOT_STICKY; }
+        if (tun != null) return START_STICKY;
         try {
             showNotification();   // must come first after startForegroundService
             Network wifi = wifiNetwork();
@@ -48,6 +56,9 @@ public class NetVpnService extends VpnService {
             if (tun == null) throw new IOException("VPN permission nai");
             setUnderlyingNetworks(new Network[]{wifi});
             running = true;
+            hold = new Hold(this);
+            seconds = 0;
+            L.prefs(this).edit().putBoolean("vpnWanted", true).apply();
             speed = new Speed();
             ticker.postDelayed(tick, 1000);
 
@@ -55,8 +66,10 @@ public class NetVpnService extends VpnService {
             FileOutputStream out = new FileOutputStream(tun.getFileDescriptor());
             Tunnel t = new Tunnel(new Tunnel.Link() {
                 public Socket open() throws IOException {
+                    Network now = wifiNetwork();   // Wi-Fi gets a new Network after a reconnect
+                    if (now == null) throw new IOException("Wi-Fi nai");
                     Socket s = new Socket();
-                    wifi.bindSocket(s);
+                    now.bindSocket(s);
                     s.connect(new InetSocketAddress("192.168.49.1", 8282), 10000);
                     return s;
                 }
@@ -76,8 +89,23 @@ public class NetVpnService extends VpnService {
             Toast.makeText(this, "VPN error: " + e.getMessage(), Toast.LENGTH_LONG).show();
             shutdown();
             stopSelf();
+            return START_NOT_STICKY;
         }
-        return START_NOT_STICKY;
+        return START_STICKY;
+    }
+
+    private void probe() {
+        Network now = wifiNetwork();
+        boolean ok = false;
+        if (now != null) {
+            try (Socket s = new Socket()) {
+                now.bindSocket(s);
+                s.connect(new InetSocketAddress("192.168.49.1", 8282), 3000);
+                ok = true;
+            } catch (IOException ignored) { }
+        }
+        linked = ok && running;
+        if (now != null && running) setUnderlyingNetworks(new Network[]{now});
     }
 
     private Network wifiNetwork() {
@@ -103,12 +131,17 @@ public class NetVpnService extends VpnService {
         } else {
             n = new Notification.Builder(this);
         }
-        return n.setContentTitle("Avi's network connected").setContentText(text).setOnlyAlertOnce(true)
-                .setSmallIcon(R.drawable.ic_tile).build();
+        n.setContentTitle(linked ? "Avi's network connected" : "Avi's network waiting")
+                .setContentText(text).setOnlyAlertOnce(true);
+        if (speed == null) n.setSmallIcon(R.drawable.ic_tile); else n.setSmallIcon(Speed.icon(speed.down));
+        return n.build();
     }
 
     private void shutdown() {
         running = false;
+        linked = false;
+        speed = null;
+        if (hold != null) { hold.release(); hold = null; }
         ticker.removeCallbacks(tick);
         if (!ShareService.sharing) Overlay.hide(this);
         if (tunnel != null) { tunnel.stop(); tunnel = null; }
@@ -118,7 +151,10 @@ public class NetVpnService extends VpnService {
     }
 
     @Override
-    public void onRevoke() { shutdown(); stopSelf(); }
+    public void onRevoke() {
+        L.prefs(this).edit().putBoolean("vpnWanted", false).apply();
+        shutdown(); stopSelf();
+    }
 
     @Override
     public void onDestroy() { shutdown(); super.onDestroy(); }

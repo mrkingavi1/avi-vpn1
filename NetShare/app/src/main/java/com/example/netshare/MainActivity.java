@@ -23,7 +23,8 @@ import android.widget.Toast;
 
 public class MainActivity extends Activity {
     static String pending;   // action a quick settings button could not do by itself
-    private TextView status;
+    private TextView status, shareState, vpnState;
+    private Button battery;
     private EditText nameBox, passBox;
     private String message = "";
     private final Handler ticker = new Handler(Looper.getMainLooper());
@@ -47,6 +48,14 @@ public class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(48, 48, 48, 48);
+        shareState = card(root);
+        vpnState = card(root);
+        battery = new Button(this);
+        battery.setText(t("Keep running in background (tap to allow)",
+                "Background-এ চালু রাখতে Allow করুন", "Background में चालू रखने के लिए Allow करें"));
+        battery.setAllCaps(false);
+        battery.setOnClickListener(v -> allowBackground());
+        root.addView(battery);
         label(root, t("Wi-Fi name, after DIRECT- (Android 10+)",
                 "Wi-Fi নাম, DIRECT- এর পরের অংশ (Android 10+)",
                 "Wi-Fi नाम, DIRECT- के बाद (Android 10+)"));
@@ -80,6 +89,51 @@ public class MainActivity extends Activity {
         TextView v = new TextView(this);
         v.setText(text);
         root.addView(v);
+    }
+
+    private TextView card(LinearLayout root) {
+        TextView v = new TextView(this);
+        v.setTextSize(18);
+        v.setTextColor(0xFFFFFFFF);
+        v.setPadding(32, 24, 32, 24);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+        p.setMargins(0, 0, 0, 16);
+        root.addView(v, p);
+        return v;
+    }
+
+    private void paint(TextView v, String text, int color) {
+        if (!text.contentEquals(v.getText())) v.setText(text);
+        v.setBackgroundColor(color);
+    }
+
+    private void showCards() {
+        int green = 0xFF0B7A53, orange = 0xFFB45F06, grey = 0xFF616161;
+        String share = t("Sharing: ", "শেয়ার: ", "शेयर: ");
+        if (ShareService.ssid != null) {
+            paint(shareState, share + "\u25CF Active \u00B7 " + ShareService.clients + " "
+                    + t("phone connected", "টা ফোন connected", "फ़ोन connected"), green);
+        } else if (ShareService.sharing) {
+            paint(shareState, share + t("Starting...", "চালু হচ্ছে...", "शुरू हो रहा है..."), orange);
+        } else {
+            paint(shareState, share + "\u25CB Inactive", grey);
+        }
+        if (NetVpnService.linked) paint(vpnState, "VPN: \u25CF Connected", green);
+        else if (NetVpnService.running) paint(vpnState, "VPN: " + t("Waiting for sharing phone",
+                "শেয়ার করা ফোন পাওয়া যাচ্ছে না", "शेयर करने वाला फ़ोन नहीं मिला"), orange);
+        else paint(vpnState, "VPN: \u25CB Inactive", grey);
+        boolean free = ((android.os.PowerManager) getSystemService(POWER_SERVICE))
+                .isIgnoringBatteryOptimizations(getPackageName());
+        battery.setVisibility(free ? android.view.View.GONE : android.view.View.VISIBLE);
+    }
+
+    private void allowBackground() {
+        try {
+            startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + getPackageName())));
+        } catch (Exception e) {
+            startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+        }
     }
 
     private EditText field(LinearLayout root, String text) {
@@ -226,6 +280,7 @@ public class MainActivity extends Activity {
     }
 
     private void showStatus() {
+        showCards();
         StringBuilder s = new StringBuilder();
         if (ShareService.ssid != null) {
             s.append("Wi-Fi: ").append(ShareService.ssid)
@@ -237,7 +292,6 @@ public class MainActivity extends Activity {
             s.append(t("Failed, check Wi-Fi: ", "হয়নি, Wi-Fi দেখুন: ", "नहीं हुआ, Wi-Fi देखें: "))
                     .append(ShareService.error).append('\n');
         }
-        if (NetVpnService.running) s.append(t("VPN connected", "VPN connected আছে", "VPN जुड़ा है")).append('\n');
         s.append(message);
         if (!s.toString().contentEquals(status.getText())) status.setText(s.toString());
     }
