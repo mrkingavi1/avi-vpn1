@@ -80,7 +80,8 @@ public class MainActivity extends Activity {
         help.setOnClickListener(v -> new android.app.AlertDialog.Builder(this)
                 .setTitle("Help / Support")
                 .setMessage("Net dibe je phone:\n1. Wi-Fi ar Location ON korun\n2. Start Sharing chapun\n3. App samne khola rakhun\n\n"
-                        + "Net nibe je phone:\n1. Dekhano Wi-Fi te connect korun\n2. App-e Connect chapun, VPN permission din\n\n"
+                        + "Net nibe je phone (app diye):\n1. Dekhano Wi-Fi te connect korun, Proxy None rakhun\n2. App-e Connect chapun, VPN permission din\n\n"
+                        + "App chara:\n1. Wi-Fi te connect korun\n2. Wi-Fi setting > Advanced > Proxy > Manual\n3. Host: 192.168.49.1, Port: 8282\nShudhu browser ar kichu app e net cholbe. Onno Wi-Fi te jete Proxy abar None korun.\n\n"
                         + "Kaj na korle: dui phone-ei Stop/Disconnect chepe, Wi-Fi off-on kore abar chesta korun.")
                 .setPositiveButton("OK", null)
                 .show());
@@ -155,7 +156,11 @@ public class MainActivity extends Activity {
             } catch (Exception e) { status.setText("Proxy error: " + e.getMessage()); return; }
             status.setText("Wi-Fi: " + group.getNetworkName()
                     + "\nPassword: " + group.getPassphrase()
-                    + "\n\nOnno phone ei Wi-Fi te connect kore app-e Connect chapun");
+                    + "\n\nOnno phone ei Wi-Fi te connect korun, tarpor:"
+                    + "\n\nA) App thakle: Proxy None rekhe app-e Connect chapun"
+                    + "\n\nB) App na thakle: Wi-Fi setting > Advanced > Proxy > Manual"
+                    + "\nProxy host: 192.168.49.1"
+                    + "\nProxy port: " + PORT);
         });
     }
 
